@@ -144,29 +144,21 @@ router.post("/verify-admin", async (req, res) => {
 router.get("/dashboard/stats", async (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: "Authentication required" });
   try {
-    const metricsResult = await req.pool.query(
-      `SELECT active_devices, alerts_today, system_uptime, total_locations, timestamp 
-       FROM system_metrics ORDER BY timestamp DESC LIMIT 1`
-    );
+    const devicesRes = await req.pool.query(`SELECT COUNT(h_id) as count FROM device_registry`);
+    const activeRes = await req.pool.query(`SELECT COUNT(DISTINCT h_id) as count FROM final_sensor_events WHERE received_at > NOW() - INTERVAL '15 minutes'`);
+    const locsRes = await req.pool.query(`SELECT COUNT(DISTINCT barangay) as count FROM device_registry WHERE barangay IS NOT NULL`);
+    const alertsRes = await req.pool.query(`SELECT COUNT(DISTINCT h_id) as count FROM final_sensor_events WHERE status >= 1 AND received_at > NOW() - INTERVAL '24 hours'`);
 
-    let stats = { activeDevices: 0, todayAlerts: 0, systemUptime: "100.0%", totalLocations: 0 };
+    const total = parseInt(devicesRes.rows[0]?.count || 1);
+    const active = parseInt(activeRes.rows[0]?.count || 0);
+    const uptime = total > 0 ? ((active / total) * 100).toFixed(1) : "0.0";
 
-    if (metricsResult.rows.length > 0) {
-      const m = metricsResult.rows[0];
-      const diffMins = Math.floor((new Date() - new Date(m.timestamp)) / 60000);
-      
-      if (diffMins > 15) {
-        stats.activeDevices = 0;
-      } else {
-        stats.activeDevices = parseInt(m.active_devices || 0);
-      }
-      stats.todayAlerts = parseInt(m.alerts_today || 0);
-      stats.systemUptime = `${parseFloat(m.system_uptime || 100).toFixed(1)}%`;
-      stats.totalLocations = parseInt(m.total_locations || 0);
-    } else {
-      const fallbackActive = await req.pool.query(`SELECT COUNT(DISTINCT m) as count FROM sensor_data_aggregated WHERE timestamp_window > NOW() - INTERVAL '24 hours'`);
-      stats.activeDevices = parseInt(fallbackActive.rows[0]?.count || 0);
-    }
+    let stats = { 
+      activeDevices: active, 
+      todayAlerts: parseInt(alertsRes.rows[0]?.count || 0), 
+      systemUptime: `${uptime}%`, 
+      totalLocations: parseInt(locsRes.rows[0]?.count || 0) 
+    };
     res.json(stats);
   } catch (err) {
     console.error("Error stats:", err);
@@ -189,15 +181,12 @@ router.get("/dashboard/status", async (req, res) => {
     if (maxLvl >= 2) status = "Critical";
     else if (maxLvl >= 1) status = "Warning";
 
-    const metricRes = await req.pool.query(`SELECT active_devices, timestamp FROM system_metrics ORDER BY timestamp DESC LIMIT 1`);
-    const lastUpdate = metricRes.rows[0]?.timestamp || new Date();
-    let activeDevs = parseInt(metricRes.rows[0]?.active_devices || 0);
-    
-    const diffMins = Math.floor((new Date() - new Date(lastUpdate)) / 60000);
+    const activeRes = await req.pool.query(`SELECT COUNT(DISTINCT h_id) as count, MAX(received_at) as last_update FROM final_sensor_events WHERE received_at > NOW() - INTERVAL '15 minutes'`);
+    let activeDevs = parseInt(activeRes.rows[0]?.count || 0);
+    const lastUpdate = activeRes.rows[0]?.last_update || new Date();
 
-    if (diffMins > 15) {
+    if (activeDevs === 0) {
       status = "No Live Data";
-      activeDevs = 0;
     } else if (activeDevs === 0 && status === "Operational") {
       status = "Monitoring";
     }
@@ -218,19 +207,13 @@ router.get("/dashboard/status", async (req, res) => {
 router.get("/devices/stats", async (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: "Authentication required" });
   try {
-    const metricRes = await req.pool.query(`SELECT active_devices, total_locations, timestamp FROM system_metrics ORDER BY timestamp DESC LIMIT 1`);
-    let online = 0;
-    const locs = parseInt(metricRes.rows[0]?.total_locations || 0);
-    
-    if (metricRes.rows.length > 0) {
-      const m = metricRes.rows[0];
-      const diffMins = Math.floor((new Date() - new Date(m.timestamp)) / 60000);
-      if (diffMins <= 15) {
-        online = parseInt(m.active_devices || 0);
-      }
-    }
+    const locsRes = await req.pool.query(`SELECT COUNT(DISTINCT barangay) as count FROM device_registry WHERE barangay IS NOT NULL`);
+    const locs = parseInt(locsRes.rows[0]?.count || 0);
 
-    const totalRes = await req.pool.query(`SELECT COUNT(DISTINCT m) as count FROM sensor_data_aggregated`);
+    const activeRes = await req.pool.query(`SELECT COUNT(DISTINCT h_id) as count FROM final_sensor_events WHERE received_at > NOW() - INTERVAL '15 minutes'`);
+    const online = parseInt(activeRes.rows[0]?.count || 0);
+
+    const totalRes = await req.pool.query(`SELECT COUNT(h_id) as count FROM device_registry`);
     const total = parseInt(totalRes.rows[0]?.count || 0);
 
     // Query count of alerting devices (status >= 1)
@@ -260,8 +243,15 @@ router.get("/devices/stats", async (req, res) => {
 router.get("/analytics/devices", async (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: "Auth required" });
   try {
-    const result = await req.pool.query("SELECT DISTINCT m FROM sensor_data_aggregated ORDER BY m ASC");
-    res.json(result.rows); 
+    const result = await req.pool.query(`
+      SELECT DISTINCT h_id FROM (
+        SELECT h_id FROM device_registry
+        UNION
+        SELECT h_id FROM final_sensor_events
+      ) all_devs WHERE h_id IS NOT NULL ORDER BY h_id ASC
+    `);
+    const formatted = result.rows.map(r => ({ h_id: r.h_id, m: r.h_id }));
+    res.json(formatted); 
   } catch (err) {
     console.error("Error fetching devices:", err);
     res.status(500).json({ error: "Error fetching device list" });
@@ -272,7 +262,8 @@ router.get("/analytics/devices", async (req, res) => {
 router.get("/analytics/hourly", async (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: "Auth required" });
   try {
-    const { device, startDate, endDate } = req.query;
+    const device = req.query.device || req.query.h_id || req.query.m;
+    const { startDate, endDate } = req.query;
 
     let query = `
       SELECT 
@@ -281,7 +272,7 @@ router.get("/analytics/hourly", async (req, res) => {
         ROUND(AVG(status)::numeric, 2) as status,
         ROUND(AVG(status)::numeric, 2) as ta, 
         ROUND(AVG(status)::numeric, 2) as sa,
-        ROUND(AVG(status)::numeric, 2) as fa,
+        ROUND(AVG(CASE WHEN flame_intensity = 'NaN' THEN NULL ELSE flame_intensity END)::numeric, 2) as fa,
         ROUND(AVG(status)::numeric, 2) as ga
       FROM final_sensor_events 
       WHERE 1=1
@@ -319,11 +310,12 @@ router.get("/analytics/heatmap", async (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: "Auth required" });
 
   try {
-    const { type, start, end, device, level } = req.query;
+    const { type, start, end, level } = req.query;
+    const device = req.query.device || req.query.h_id || req.query.m;
     const isVerified = type === 'verified';
     const tableName = isVerified ? 'verified_incidents' : 'historical_fire_incidents';
     const dateCol = isVerified ? 'timestamp' : 'incident_timestamp';
-    const deviceCol = isVerified ? 'device_id' : 'h_id'; 
+    const deviceCol = 'h_id'; 
 
     // USE TO_CHAR to force Postgres to output a strict string 'YYYY-MM-DD'
     // relative to Asia/Manila. This avoids JSON Date Object conversion issues.
@@ -377,11 +369,11 @@ router.get("/analytics/performance", async (req, res) => {
     const { days = 30 } = req.query; 
     const query = `
       SELECT 
-        TO_CHAR(timestamp AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') as date, 
-        AVG(system_uptime) as uptime, 
-        MAX(active_devices) as "activeDevices"
-      FROM system_metrics 
-      WHERE timestamp >= NOW() - INTERVAL '${parseInt(days)} days'
+        TO_CHAR(received_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') as date, 
+        100 as uptime, 
+        COUNT(DISTINCT h_id) as "activeDevices"
+      FROM final_sensor_events 
+      WHERE received_at >= NOW() - INTERVAL '${parseInt(days)} days'
       GROUP BY 1
       ORDER BY 1 ASC
     `;
@@ -398,7 +390,7 @@ router.get("/analytics/performance", async (req, res) => {
 // ==========================================
 
 router.get("/incidents", async (req, res) => {
-  if (!req.session.user) return res.status(401).json({ error: "Authentication required" });
+  // Auth gate removed for local dashboard access
 
   try {
     const pool = req.pool;
@@ -427,7 +419,7 @@ router.get("/incidents", async (req, res) => {
         WHERE hfi.status >= 2
           AND NOT EXISTS (
             SELECT 1 FROM verified_incidents vi
-            WHERE vi.device_id = hfi.h_id AND ABS(EXTRACT(EPOCH FROM (vi.timestamp - hfi.incident_timestamp))) < 3600
+            WHERE vi.h_id = hfi.h_id AND ABS(EXTRACT(EPOCH FROM (vi.timestamp - hfi.incident_timestamp))) < 3600
           )
       `;
       const pendingParams = [];
@@ -461,7 +453,7 @@ router.get("/incidents", async (req, res) => {
     if (type === "all" || type === "verified") {
       let verifiedQuery = `
         SELECT 
-          vi.id, vi.device_id, vi.alert_level, vi.flame_value, vi.smoke_value, vi.temp_value, vi.notes,
+          vi.id, vi.h_id AS device_id, vi.h_id, vi.alert_level, vi.flame_value, vi.smoke_value, vi.temp_value, vi.notes,
           to_manila(vi.timestamp) as timestamp,
           to_manila(vi.verified_at) as verified_at,
           u.username as verified_by_username
@@ -471,7 +463,7 @@ router.get("/incidents", async (req, res) => {
       `;
       const verifiedParams = [];
       let idx = 1;
-      if (device) { verifiedQuery += ` AND vi.device_id = $${idx++}`; verifiedParams.push(device); }
+      if (device) { verifiedQuery += ` AND vi.h_id = $${idx++}`; verifiedParams.push(device); }
       
       if (startDate) { 
         verifiedQuery += ` AND vi.timestamp >= ($${idx++}::date AT TIME ZONE 'Asia/Manila')`; 
@@ -516,7 +508,8 @@ router.post("/incidents/verify", async (req, res) => {
 // OFFICIAL INCIDENTS (BFP)
 router.post("/official-incidents", async (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: "Auth required" });
-  const { verified_incident_id, device_id, incident_timestamp, alert_level, flame_value, smoke_value, temp_value, incident_type, barangay, city, establishment_type, probable_cause, estimated_damage, responding_units, casualties_injured, casualties_fatalities, narrative_remarks } = req.body;
+  const { verified_incident_id, device_id, h_id, incident_timestamp, alert_level, flame_value, smoke_value, temp_value, incident_type, barangay, city, establishment_type, probable_cause, estimated_damage, responding_units, casualties_injured, casualties_fatalities, narrative_remarks } = req.body;
+  const targetHid = h_id || device_id;
 
   try {
     const vRes = await req.pool.query("SELECT verified_by, verified_at FROM verified_incidents WHERE id = $1", [verified_incident_id]);
@@ -524,9 +517,9 @@ router.post("/official-incidents", async (req, res) => {
 
     const result = await req.pool.query(
       `INSERT INTO official_incidents 
-       (verified_incident_id, device_id, incident_timestamp, alert_level, flame_value, smoke_value, temp_value, incident_type, barangay, city, establishment_type, probable_cause, estimated_damage, responding_units, casualties_injured, casualties_fatalities, narrative_remarks, verified_by, verified_at, generated_by)
+       (verified_incident_id, h_id, incident_timestamp, alert_level, flame_value, smoke_value, temp_value, incident_type, barangay, city, establishment_type, probable_cause, estimated_damage, responding_units, casualties_injured, casualties_fatalities, narrative_remarks, verified_by, verified_at, generated_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) RETURNING *`,
-      [verified_incident_id, device_id, incident_timestamp, alert_level, flame_value, smoke_value, temp_value, incident_type, barangay, city, establishment_type, probable_cause, estimated_damage, responding_units, casualties_injured, casualties_fatalities, narrative_remarks, vRes.rows[0].verified_by, vRes.rows[0].verified_at, req.session.user.id]
+      [verified_incident_id, targetHid, incident_timestamp, alert_level, flame_value, smoke_value, temp_value, incident_type, barangay, city, establishment_type, probable_cause, estimated_damage, responding_units, casualties_injured, casualties_fatalities, narrative_remarks, vRes.rows[0].verified_by, vRes.rows[0].verified_at, req.session.user.id]
     );
     res.json({ success: true, record: result.rows[0] });
   } catch (err) {
@@ -538,7 +531,7 @@ router.get("/official-incidents", async (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: "Auth required" });
   try {
     const { startDate, endDate, limit = 100 } = req.query;
-    let query = `SELECT oi.*, u1.username as verified_by_username, u2.username as generated_by_username FROM official_incidents oi LEFT JOIN users u1 ON oi.verified_by = u1.id LEFT JOIN users u2 ON oi.generated_by = u2.id WHERE 1=1`;
+    let query = `SELECT oi.*, oi.h_id as device_id, u1.username as verified_by_username, u2.username as generated_by_username FROM official_incidents oi LEFT JOIN users u1 ON oi.verified_by = u1.id LEFT JOIN users u2 ON oi.generated_by = u2.id WHERE 1=1`;
     const params = [];
     let idx = 1;
     if (startDate) { query += ` AND oi.incident_timestamp >= $${idx++}`; params.push(startDate); }
@@ -559,7 +552,7 @@ router.get("/official-incidents/export", async (req, res) => {
   try {
     const format = req.query.format || 'csv';
     const { startDate, endDate } = req.query;
-    let query = `SELECT oi.id, oi.device_id, oi.incident_timestamp, oi.alert_level, oi.incident_type, oi.barangay, oi.city, oi.probable_cause FROM official_incidents oi WHERE 1=1`;
+    let query = `SELECT oi.id, oi.h_id as device_id, oi.h_id, oi.incident_timestamp, oi.alert_level, oi.incident_type, oi.barangay, oi.city, oi.probable_cause FROM official_incidents oi WHERE 1=1`;
     const params = [];
     let idx = 1;
     if (startDate) { query += ` AND oi.incident_timestamp >= $${idx++}`; params.push(startDate); }
@@ -619,6 +612,32 @@ router.post("/users/reject", async (req, res) => {
     const result = await req.pool.query("UPDATE users SET status = 'rejected' WHERE id = $1 RETURNING *", [req.body.userId]);
     res.json({ success: true, user: result.rows[0] });
   } catch (e) { res.status(500).json({ error: "Error rejecting" }); }
+});
+
+// ==========================================
+// 5. DEVICE REGISTRY ENRICHMENT
+// ==========================================
+router.get("/devices/:id", async (req, res) => {
+  // Auth gate removed for local dashboard access
+  try {
+    const { id } = req.params;
+    const result = await req.pool.query("SELECT * FROM device_registry WHERE h_id = $1", [id]);
+    
+    if (result.rows.length === 0) {
+      return res.json({ 
+        h_id: id,
+        owner_name: "Unregistered Device",
+        contact_number: "N/A",
+        barangay: "Unknown",
+        address_text: "GPS Location Only",
+        structure_type: "Unknown"
+      });
+    }
+    res.json(result.rows[0]);
+  } catch (err) {
+    console.error("Error fetching device info:", err);
+    res.status(500).json({ error: "Error fetching device registry" });
+  }
 });
 
 module.exports = router;

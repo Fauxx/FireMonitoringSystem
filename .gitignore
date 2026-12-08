@@ -26,6 +26,9 @@ yarn-debug.log*
 .npm
 dist/
 build/*
+!build/local/
+build/local/*
+!build/local/docker-compose.local.yml
 !build/compose/
 !build/compose/**
 .cache/
@@ -95,4 +98,5 @@ infrastructure/terraform/*_override.tf.json
 **/*_override.tf
 **/*_override.tf.json
 .terraform.rc
-terraform.rc
+terraform.rctrivy
+.agents/

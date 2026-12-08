@@ -14,9 +14,11 @@ dotenv.config();
 // Route imports
 const authRoutes = require('./routes/auth');
 const apiRoutes = require('./routes/api');
+const devicesRoutes = require("./routes/devices");
 const messageRoutes = require('./routes/messages');
 const analyticsRoutes = require('./routes/analytics');
 const finalSensorRoutes = require('./routes/finalSensors');
+const telemetryRoutes = require('./routes/telemetry');
 
 // -------------------------------
 // Initialize Express App
@@ -83,8 +85,7 @@ const PgSession = require('connect-pg-simple')(session);
 app.use(session({
   store: new PgSession({
     pool: pool,
-    tableName: 'session',
-    createTableIfMissing: true
+    tableName: 'session'
   }),
   secret: process.env.SESSION_SECRET || 'super-secret-key',
   resave: false,
@@ -143,9 +144,12 @@ app.use(express.json());
 // -------------------------------
 app.use('/auth', authRoutes);
 app.use('/api', apiRoutes);
+app.use('/api/devices', devicesRoutes);
 app.use('/messages', messageRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/final-sensors', finalSensorRoutes);
+app.use('/api/telemetry', telemetryRoutes);
+app.use('/api/observability', require('./routes/observability'));
 
 // Health check endpoint
 app.get('/health', (req, res) => {

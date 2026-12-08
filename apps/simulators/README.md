@@ -1,74 +1,123 @@
-# IoT Sensor Telemetry Simulator
+# 🟣 FireMonitor — IoT Fleet Simulator (`apps/simulators/`)
 
-[![Runtime](https://img.shields.io/badge/Runtime-Python%203-blue.svg)](#)
-[![Protocol](https://img.shields.io/badge/Protocol-MQTT-lightgrey.svg)](#)
+[![Runtime](https://img.shields.io/badge/Runtime-Python%203.12-blue.svg)](https://www.python.org/)
+[![Protocol](https://img.shields.io/badge/Protocol-MQTT%20%28paho--mqtt%202.x%29-lightgrey.svg)](https://eclipse.dev/paho/)
+[![Security](https://img.shields.io/badge/User-UID%201000%20(simuser)-blueviolet.svg)](#)
 
-A high-fidelity Python simulator designed to emulate ESP32 edge MCU networks for the Fire Monitoring Platform. It generates varied environmental and state telemetry and publishes payloads over MQTT.
+The **IoT Fleet Simulator** is a lightweight, asynchronous Python service that emulates physical ESP32 edge microcontrollers streaming real-world fire telemetry over MQTT. It acts as the primary data generation engine for the Fire Monitoring Platform and features **sub-second bi-directional control** from the operator command center.
 
 ---
 
-## 🛠️ Payload Specification
-The simulator publishes flat JSON payloads structured to match the Telegraf parser setup:
+## 🏗️ Architecture & Control Loop
+
+```mermaid
+flowchart TD
+    subgraph Dashboard ["Operator Command Center"]
+        UI[Simulation Controller Modal]
+    end
+
+    subgraph MQTTBroker ["Mosquitto Broker"]
+        ControlTopic[Control Topics<br/>fire/control/{h_id} & fire/control/all]
+        SensorTopic[Telemetry Topic<br/>fire/sensors/{device_id}]
+    end
+
+    subgraph Simulator ["IoT Fleet Simulator (10 Pod Processes)"]
+        Sub[on_message Callback<br/>Power Toggle / Status Override]
+        Pub[Telemetry Generator Loop<br/>Every 5 Seconds]
+    end
+
+    UI -->|Publish ws://:9001| ControlTopic
+    ControlTopic -->|Subscribe :1883| Sub
+    Sub -->|Adjust Runtime State| Pub
+    Pub -->|Publish :1883| SensorTopic
+    SensorTopic -->|Telegraf Ingestion| Influx[(InfluxDB)]
+```
+
+---
+
+## 📦 Payload Specification
+
+Each telemetry payload represents a flat, structured JSON object:
+
 ```json
 {
-  "h_id": "REYES_P",
-  "lat": 14.5995,
-  "lon": 121.0365,
-  "status": 0
+  "h_id": "node-sim-01",
+  "status": 2,
+  "temp": 68.3,
+  "smoke": 0.91,
+  "flame": 1,
+  "_time": "2026-10-22T08:15:36Z"
 }
 ```
-*   `h_id`: Unique Household/Device identifier.
-*   `lat` / `lon`: Coordinates for geographic mapping.
-*   `status`: Edge state indicator where:
-    *   `0`: Normal
-    *   `1`: Warning
-    *   `2`: Critical
+
+| Field | Type | Description |
+|---|---|---|
+| `h_id` | `string` | Unique device identifier matching an entry in `device_registry` |
+| `status` | `integer` | Alert severity code: `0` = Normal, `1` = Warning, `2` = Critical |
+| `temp` | `float` | Ambient temperature in °C (dynamically calculated based on alert status) |
+| `smoke` | `float` | Smoke concentration index between `0.0` and `1.0` |
+| `flame` | `integer` | Optical flame sensor detection flag (`0` or `1`) |
+| `_time` | `string` | ISO 8601 UTC timestamp |
 
 ---
 
-## 🏃 Local Execution
+## 🎮 Real-Time Bi-Directional Control via MQTT
 
-### 1. Requirements
-*   Python 3.10+
-*   MQTT Broker running (e.g. Mosquitto on port 1883 or 18830)
+The simulator listens for real-time control directives issued by the web dashboard:
 
-### 2. Quickstart Setup
+| Control Topic | Payload Directive | Simulation Behavior |
+|---|---|---|
+| `fire/control/{h_id}` | `{"power": "off"}` | Pauses publishing loop; puts emulated MCU into sleep mode |
+| `fire/control/{h_id}` | `{"power": "on"}` | Wakes MCU; resumes active telemetry streaming |
+| `fire/control/{h_id}` | `{"status_code": 0}` | Forces reading state to **Normal** (25–35°C, low smoke) |
+| `fire/control/{h_id}` | `{"status_code": 1}` | Forces reading state to **Warning** (40–55°C, elevated smoke) |
+| `fire/control/{h_id}` | `{"status_code": 2}` | Forces reading state to **Critical** (65–95°C, optical flame active) |
+| `fire/control/all` | `{"status_code": 0}` | Broadcast reset returning all fleet nodes to normal |
+
+---
+
+## 🏃 Kubernetes Fleet Mode (`run_10.sh`)
+
+In staging and production clusters, the simulator deploys as a single Pod executing `run_10.sh`. The script forks 10 isolated background Python processes—one for each registered household in Metro Manila:
+* `node-sim-01` (Intramuros, Commercial)
+* `node-sim-02` (Ermita, Residential)
+* `node-sim-03` (Malate, Residential)
+* `node-sim-04` (Sampaloc, Commercial)
+* `node-sim-05` (Tondo, Industrial)
+* `node-sim-06` (Sampaloc, Residential)
+* `node-sim-07` (Malate, Commercial)
+* `node-sim-08` (Ermita, Residential)
+* `node-sim-09` (Tondo, Commercial)
+* `node-sim-10` (Pandacan, Industrial)
+
+---
+
+## 💻 Local Standalone Execution
+
 ```bash
-# Navigate to the simulators directory
 cd apps/simulators
-
-# Create virtual environment
 python -m venv venv
 source venv/bin/activate
-
-# Install dependencies
 pip install -r requirements.txt
 
-# Start default simulation (stream random telemetry to localhost)
-python mcu_sim.py
+# Run a single simulated device
+python mcu_sim.py --device-id node-sim-01 --status 0 --host localhost --port 1883
 ```
 
-### 3. Advanced CLI Configuration
-You can pass flags to customize the simulation behaviour:
+### CLI Parameters
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--device-id` | `str` | *Required* | Device ID matching a database entry in `device_registry` |
+| `--status` | `int` | `0` | Initial alert status (`0` Normal, `1` Warning, `2` Critical) |
+| `--host` | `str` | `localhost` | MQTT broker hostname or IP address |
+| `--port` | `int` | `1883` | MQTT broker port |
+| `--interval` | `int` | `5` | Publication frequency in seconds |
+
+---
+
+## 🐳 Hardened Container Packaging
+
 ```bash
-python mcu_sim.py \
-  --host localhost \
-  --port 18830 \
-  --topic fire/sensors/REYES_P \
-  --h-id REYES_P \
-  --status 0 \
-  --lat 14.5995 \
-  --lon 121.0365 \
-  --interval 5.0
+docker build -t localhost/simulators:local .
 ```
-
-#### CLI Parameters:
-*   `--host`: Host address of the MQTT Broker (default: `localhost`).
-*   `--port`: TCP port of the MQTT Broker (default: `18830`).
-*   `--topic`: MQTT topic to publish payloads to (default: `fire/sensors/REYES_P`).
-*   `--interval`: Speed of transmission in seconds (default: `5.0`).
-*   `--h-id`: Identifies the device tag.
-*   `--status`: Force a static alert level (`0` = Normal, `1` = Warning, `2` = Critical). If omitted, the script executes a state engine generating 85% normal, 12% warning, and 3% critical payloads.
-*   `--lat` / `--lon`: Sets custom geographic coordinates.
-*   `--transport`: Protocol type (`tcp` or `websockets`).
-*   `--insecure`: Set to bypass SSL validations when connecting via port `443`.
+Built on `python:3.12-slim` and executes under a dedicated unprivileged user `simuser` (`UID 1000`) with no root privileges, complying with Kubernetes Restricted Pod Security Standards.

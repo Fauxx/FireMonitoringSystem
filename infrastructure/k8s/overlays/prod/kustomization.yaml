@@ -13,56 +13,51 @@ resources:
 - grafana-ops-ingress.yaml
 - collaboration-rbac.yaml
 
-patchesStrategicMerge:
-- cloudflared-patch.yaml
-- ingress-patch.yaml
-- api-replicas-patch.yaml
-- dashboard-replicas-patch.yaml
-
 images:
 - name: api
-  newName: ghcr.io/fauxx/firemonitoringsystem/api
-  newTag: 48bccba
+  newName: ghcr.io/fauxx/firemonitoringsystem-v2/api
+  newTag: 884f516
 - name: dashboard
-  newName: ghcr.io/fauxx/firemonitoringsystem/dashboard
-  newTag: 48bccba
+  newName: ghcr.io/fauxx/firemonitoringsystem-v2/dashboard
+  newTag: 884f516
 - name: db-migrations
-  newName: ghcr.io/fauxx/firemonitoringsystem/db-migrations
-  newTag: a4eb2ae
+  newName: ghcr.io/fauxx/firemonitoringsystem-v2/db-migrations
+  newTag: 884f516
 - name: etl-processor
-  newName: ghcr.io/fauxx/firemonitoringsystem/etl-processor
-  newTag: 48bccba
+  newName: ghcr.io/fauxx/firemonitoringsystem-v2/etl-processor
+  newTag: 884f516
+- name: mcu-simulator
+  newName: ghcr.io/fauxx/firemonitoringsystem-v2/mcu-simulator
+  newTag: 884f516
 
-commonLabels:
-  deployment-type: production
-  environment: prod
+labels:
+- pairs:
+    deployment-type: production
+    environment: prod
 
 patches:
-- target:
-    kind: StatefulSet
-    name: influx
-  patch: |-
+- path: cloudflared-patch.yaml
+- path: ingress-patch.yaml
+- path: api-replicas-patch.yaml
+- path: dashboard-replicas-patch.yaml
+- patch: |-
     - op: add
       path: /spec/volumeClaimTemplates/0/spec/storageClassName
       value: standard-rwo
-- target:
-    kind: PersistentVolumeClaim
-    name: grafana-data
-  patch: |-
+  target:
+    kind: StatefulSet
+    name: influx
+- patch: |-
     - op: add
       path: /spec/storageClassName
       value: standard-rwo
-- target:
+  target:
     kind: PersistentVolumeClaim
     name: prometheus-data
-  patch: |-
+- patch: |-
     - op: add
       path: /spec/storageClassName
       value: standard-rwo
-- target:
+  target:
     kind: PersistentVolumeClaim
     name: loki-data
-  patch: |-
-    - op: add
-      path: /spec/storageClassName
-      value: standard-rwo

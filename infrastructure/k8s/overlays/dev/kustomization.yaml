@@ -20,17 +20,20 @@ replicas:
 
 images:
 - name: api
-  newName: ghcr.io/fauxx/firemonitoringsystem/api
-  newTag: 7560eeb
+  newName: asia-east1-docker.pkg.dev/firemonitoring-dev/firemonitoring-dev/api
+  newTag: 7f3eee4
 - name: dashboard
-  newName: ghcr.io/fauxx/firemonitoringsystem/dashboard
-  newTag: 7560eeb
+  newName: asia-east1-docker.pkg.dev/firemonitoring-dev/firemonitoring-dev/dashboard
+  newTag: 7f3eee4
 - name: db-migrations
-  newName: ghcr.io/fauxx/firemonitoringsystem/db-migrations
-  newTag: 7560eeb
+  newName: asia-east1-docker.pkg.dev/firemonitoring-dev/firemonitoring-dev/db-migrations
+  newTag: 7f3eee4
 - name: etl-processor
-  newName: ghcr.io/fauxx/firemonitoringsystem/etl-processor
-  newTag: 7560eeb
+  newName: asia-east1-docker.pkg.dev/firemonitoring-dev/firemonitoring-dev/etl-processor
+  newTag: 7f3eee4
+- name: mcu-simulator
+  newName: asia-east1-docker.pkg.dev/firemonitoring-dev/firemonitoring-dev/mcu-simulator
+  newTag: 7f3eee4
 
 labels:
 - includeSelectors: true
@@ -40,6 +43,7 @@ labels:
 
 patches:
 - path: ingress-patch.yaml
+- path: mqtt-service-patch.yaml
 - patch: |-
     - op: add
       path: /spec/volumeClaimTemplates/0/spec/storageClassName
@@ -47,13 +51,6 @@ patches:
   target:
     kind: StatefulSet
     name: influx
-- patch: |-
-    - op: add
-      path: /spec/storageClassName
-      value: standard-rwo
-  target:
-    kind: PersistentVolumeClaim
-    name: grafana-data
 - patch: |-
     - op: add
       path: /spec/storageClassName
@@ -68,3 +65,21 @@ patches:
   target:
     kind: PersistentVolumeClaim
     name: loki-data
+- patch: |-
+    - op: remove
+      path: /spec/template/spec/imagePullSecrets
+  target:
+    kind: Deployment
+    name: api
+- patch: |-
+    - op: remove
+      path: /spec/template/spec/imagePullSecrets
+  target:
+    kind: Deployment
+    name: dashboard
+- patch: |-
+    - op: remove
+      path: /spec/template/spec/imagePullSecrets
+  target:
+    kind: Deployment
+    name: etl-processor

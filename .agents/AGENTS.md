@@ -47,5 +47,31 @@ These rules apply specifically to coding tasks within the `FireMonitoringSystem`
 
 ## 🏗️ 4. Database Migrations (Flyway)
 
-*   Always create migrations under [sql/](file:///home/zett/RiderProjects/FireMonitoringSystem/infrastructure/k8s/base/sql/) using the `V<N>__<name>.sql` naming format.
+*   Always create migrations under [apps/db-migrations/sql/](file:///home/zett/RiderProjects/FireMonitoringSystem/apps/db-migrations/sql/) using the `V<N>__<name>.sql` naming format.
 *   Never run raw SQL queries directly in prod environments without committing a corresponding Flyway migration first.
+
+---
+
+## 💻 5. Terminal & Command History
+
+*   **Zsh History Injection**: The user relies heavily on `Ctrl+R` in Zsh. Whenever you execute a non-trivial or highly useful terminal command (e.g., complex `gcloud`, `kubectl`, `gh`, or `docker` commands) via your `run_command` tool, you **MUST** simultaneously append that exact command to the user's `~/.zsh_history` using the Zsh extended history format:
+    `echo ": $(date +%s):0;your_command_here" >> ~/.zsh_history`
+
+---
+
+## 🚀 6. Modern Frontend Workflow (apps/dashboard-v2)
+
+When working within `apps/dashboard-v2/`, the UI stack shifts to an AI-optimized component architecture. **Do not follow the legacy Vanilla JS/CSS rules from Section 1 for this directory.**
+
+*   **Framework**: Use React (Vite) with TypeScript. Avoid DOM manipulation (`document.getElementById`). Use React state (`useState`, `useEffect`).
+*   **Styling**: Use **Tailwind CSS** utility classes exclusively. Never write custom `.css` files. The project's primary color palette (`--primary-red`, etc.) is already mapped to the `primary` and `neutral` configuration in `tailwind.config.js`. Use `bg-primary`, `text-primary-dark`, `bg-neutral-50`, etc.
+*   **Components**: Rely on `shadcn/ui` components (or similar headless Radix UI patterns) to build the interface. If asked to build a complex element like a table, dialog, or dropdown, use standard Tailwind structures that mimic these libraries.
+
+---
+
+## 🛡️ 7. GitOps & CI/CD Pipeline Discipline
+
+*   **No Manual Overrides**: Never manually bypass the CI/CD pipeline to forcefully fix or update an environment (e.g., `dev` or `prod` clusters).
+    *   Do **NOT** run `kubectl apply -k` directly against the clusters to update application states.
+    *   Do **NOT** manually edit or bump image tags in the `infrastructure/k8s/overlays/dev/kustomization.yaml` or `prod/kustomization.yaml` files. The GitHub Actions pipeline (`app-pipeline.yml`) is strictly responsible for managing these image tags.
+*   **Trust the Pipeline**: Always rely on the CI/CD pipeline to test, build, scan (Trivy), and trigger ArgoCD syncs. If an environment is stuck or out-of-sync, investigate the GitHub Actions logs or Trivy security scans instead of forcefully overriding the cluster state from the terminal.

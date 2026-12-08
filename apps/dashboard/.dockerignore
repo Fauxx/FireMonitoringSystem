@@ -1,15 +1,10 @@
-# Exclude unnecessary files from Docker build context
+node_modules
+dist
 .git
 .gitignore
-node_modules
-npm-debug.log
-*.md
-.DS_Store
-.env
-.env.local
-.vscode
-.idea
-dist
-build
-coverage
 *.log
+.env*
+.idea
+.vscode
+Dockerfile
+.dockerignore

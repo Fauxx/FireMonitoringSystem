@@ -1,118 +1,139 @@
-# Express REST API Service
+# 🟢 FireMonitor — Backend REST API (`apps/api/`)
 
-[![Runtime](https://img.shields.io/badge/Runtime-Node.js%20%7C%20Express-green.svg)](#)
-[![Datastore](https://img.shields.io/badge/Datastores-PostgreSQL%20%7C%20InfluxDB-blue.svg)](#)
-[![Metrics](https://img.shields.io/badge/Metrics-Prometheus%20Client-orange.svg)](#)
+[![Runtime](https://img.shields.io/badge/Runtime-Node.js%2022-green.svg)](https://nodejs.org/)
+[![Framework](https://img.shields.io/badge/Framework-Express.js-lightgrey.svg)](https://expressjs.com/)
+[![Database](https://img.shields.io/badge/Database-PostgreSQL%20%2F%20Cloud%20SQL-blue.svg)](https://www.postgresql.org/)
+[![Metrics](https://img.shields.io/badge/Metrics-Prometheus-orange.svg)](https://prometheus.io/)
+[![Security](https://img.shields.io/badge/User-UID%201000%20(node)-blueviolet.svg)](#)
 
-The **Express REST API** acts as the central serving layer for the Fire Monitoring Platform. It handles authentication, maps analytics queries, processes incident validation, and bridges time-series and relational databases.
-
----
-
-## 🛠️ Key Architectural Features
-
-*   **Connection Pooling:** Built-in connection pooling using the `pg` client, featuring automatic SSL handling (`rejectUnauthorized: false` in production mode) to guarantee encrypted transit.
-*   **Persistent Sessions:** Leverages `express-session` with `connect-pg-simple` to persist session cookies directly in a PostgreSQL relational table. This prevents user session loss during server restarts or container scaling.
-*   **Prometheus Metrics:** Integrated `prom-client` that automatically collects system diagnostics (heap size, memory, GC) and tracks HTTP duration histogram buckets via custom middleware (`http_request_duration_seconds`).
-*   **Nginx Ingress Trust:** Configured with `trust proxy = 1` to correctly parse `X-Forwarded-For` and `X-Forwarded-Proto` headers when routed through the Ingress controller.
+The **FireMonitor REST API** is the central data orchestration and session controller service. Built with Express.js, it manages authenticated user sessions, interfaces with managed PostgreSQL (Google Cloud SQL), aggregates incident telemetry, and proxies in-cluster observability data (Prometheus and Loki) directly to the operator dashboard.
 
 ---
 
-## 🛰️ API Endpoints Index
+## 🏗️ Architecture & Integration
 
-### 1. Authentication Router (`/auth`)
-| Verb | Endpoint | Authentication | Description |
-|:---|:---|:---|:---|
-| `POST` | `/auth/signup` | Public | Registers a new user. Puts their state in `pending` by default, awaiting admin approval. |
-| `POST` | `/auth/login` | Public | Authenticates credentials (username/email). Blocks logins if status is `pending` or `rejected`. |
-| `POST` | `/auth/logout` | Session-Cookie | Destroys the active session and clears the cookie. |
-| `GET` | `/auth/session` | Session-Cookie | Returns the active session user payload. |
-| `GET` | `/auth/verify` | Nginx Subrequest | Ingress gate verification. Validates sessions and proxies roles to Grafana via headers (`x-user-role`, `x-webauth-user`). Reject direct Grafana document load if the user is not an `admin`. |
+```mermaid
+flowchart TD
+    Client[Dashboard UI / Ingress] -->|HTTP / JSON Requests| API[Express REST API :8000]
 
-### 2. User Administration Router (`/api/users` - Admin Gated)
-| Verb | Endpoint | Description |
-|:---|:---|:---|
-| `GET` | `/api/users` | Lists all registered users, their roles, and current statuses. |
-| `POST` | `/api/users` | Directly registers an approved user. |
-| `PUT` | `/api/users/:id` | Modifies user data (username, email, role, or password). |
-| `PUT` | `/api/users/:id/role` | Updates user role (e.g. Responder to Admin) with admin re-verification credentials. |
-| `DELETE` | `/api/users/:id` | Deletes a user (self-deletion blocked). |
-| `GET` | `/api/users/pending` | Retrieves all users waiting in the registration approval queue. |
-| `POST` | `/api/users/approve` | Approves a pending user registration. |
-| `POST` | `/api/users/reject` | Rejects a pending user registration. |
+    subgraph Core ["API Internal Services"]
+        API --> Auth[Session & Auth Handler]
+        API --> Telemetry[Device & Telemetry Router]
+        API --> ObsProxy[Observability Proxy Router]
+        API --> Health[Health Probes & Metrics]
+    end
 
-### 3. Analytics & Stats Router (`/api/dashboard` & `/api/analytics`)
-| Verb | Endpoint | Authentication | Description |
-|:---|:---|:---|:---|
-| `GET` | `/api/dashboard/stats` | Session-Cookie | Returns overall stats: active online devices, today's alerts count, and uptime percentage. |
-| `GET` | `/api/dashboard/status` | Session-Cookie | Checks cluster operational levels. Flags system as "Critical", "Warning", or "No Live Data". |
-| `GET` | `/api/devices/stats` | Session-Cookie | Returns counters for online, offline, and alerting devices. |
-| `GET` | `/api/analytics/devices` | Session-Cookie | Returns a unique list of active device/household tags. |
-| `GET` | `/api/analytics/hourly` | Session-Cookie | Returns average hourly status, temperature, and smoke metrics. |
-| `GET` | `/api/analytics/heatmap` | Session-Cookie | Formats daily incident alerts based on Manila timezone boundaries. |
+    subgraph Data ["Data & Storage"]
+        Auth <-->|connect-pg-simple| PG[(PostgreSQL / Cloud SQL)]
+        Telemetry <-->|Parameterized Queries| PG
+    end
 
-### 4. Incident Management Router (`/api/incidents`)
-| Verb | Endpoint | Authentication | Description |
-|:---|:---|:---|:---|
-| `GET` | `/api/incidents` | Session-Cookie | Returns lists of pending active incident telemetry and verified logs. |
-| `POST` | `/api/incidents/verify` | Admin Gated | Saves responder incident notes, locking telemetry to a verified record. |
-| `POST` | `/api/official-incidents`| Session-Cookie | Creates official BFP reporting records (casualties, establishment, etc.). |
-| `GET` | `/api/official-incidents` | Session-Cookie | Lists all submitted BFP records. |
-| `GET` | `/api/official-incidents/export`| Session-Cookie | Exports Manila-timezone formatted CSV/Excel documents containing reporting logs. |
-
-### 5. Telemetry Router (`/api/final-sensors`)
-| Verb | Endpoint | Authentication | Description |
-|:---|:---|:---|:---|
-| `GET` | `/api/final-sensors/latest` | Session-Cookie | Returns the latest raw JSON payload for all devices. |
-| `GET` | `/api/final-sensors/history` | Session-Cookie | Queries historical logs with time and limit bounds. |
-| `POST`| `/api/final-sensors/events` | Admin Gated | Optional HTTP route for ingesting raw JSON telemetry. |
+    subgraph Monitoring ["Cluster Observability"]
+        ObsProxy <-->|PromQL Query API| Prom[Prometheus :9090]
+        ObsProxy <-->|LogQL Query API| Loki[Loki :3100]
+        Health -->|Scraped by| Prom
+    end
+```
 
 ---
 
-## 🏃 Local Execution
+## 📡 API Endpoint Reference
 
-### 1. Requirements
-Ensure you have Node.js 18+ and PostgreSQL running.
+### 1. Authentication & Session (`/auth`)
+| HTTP Verb | Endpoint | Access Level | Description |
+|---|---|---|---|
+| `POST` | `/auth/login` | Public | Authenticates credentials with `bcrypt`, initializes cookie session, and executes explicit `req.session.save()` to guarantee persistence. |
+| `POST` | `/auth/logout` | Authenticated | Destroys current session and clears cookie. |
+| `GET` | `/auth/me` | Authenticated | Returns currently authenticated user record and role. |
+| `GET` | `/auth/verify` | Authenticated | Subrequest verification endpoint used by Nginx `auth_request` gateway; injects `X-WEBAUTH-USER` and `X-USER-ROLE` headers. |
+| `POST` | `/auth/register` | Public | Submits registration request to the pending approval queue. |
 
-### 2. Setup Variables
-Ensure the following variables are defined in your environment or root `.env` file:
+### 2. Device Registry & Fleet (`/api/devices`)
+| HTTP Verb | Endpoint | Access Level | Description |
+|---|---|---|---|
+| `GET` | `/api/devices` | Authenticated | Lists all registered IoT nodes (`h_id`, `lat`, `lon`, `barangay`, `structure_type`), joining real-time telemetry while preserving historical last-known states during disconnection. |
+
+### 3. Sensor Telemetry (`/api/final-sensors` & `/api/telemetry`)
+| HTTP Verb | Endpoint | Access Level | Description |
+|---|---|---|---|
+| `GET` | `/api/final-sensors/latest` | Authenticated | Fetches latest sensor readings per device from the normalized `final_sensor_latest` relational view. |
+| `GET` | `/api/final-sensors/history` | Authenticated | Returns bounded historical telemetry with timestamp filtering. |
+| `GET` | `/api/telemetry/active` | Authenticated | Summarizes active alerts and device states. |
+
+### 4. Historical Analytics (`/api/analytics`)
+| HTTP Verb | Endpoint | Access Level | Description |
+|---|---|---|---|
+| `GET` | `/api/analytics/devices` | Authenticated | Returns distinct active sensor identifiers. |
+| `GET` | `/api/analytics/hourly` | Authenticated | Calculates hourly rollups of temperature, smoke, and flame metrics. |
+| `GET` | `/api/analytics/heatmap` | Authenticated | Daily incident distribution heatmap aligned to Asia/Manila (PHT) timezone. |
+| `GET` | `/api/analytics/stats` | Authenticated | High-level summary of active incidents, resolved emergencies, and total alerts. |
+
+### 5. In-Cluster Observability Proxy (`/api/observability`)
+| HTTP Verb | Endpoint | Access Level | Description |
+|---|---|---|---|
+| `GET` | `/api/observability/metrics` | Authenticated | Queries Prometheus directly for container CPU and resident memory usage. |
+| `GET` | `/api/observability/logs` | Authenticated | Queries Loki via LogQL over dynamic namespaces (`CURRENT_NAMESPACE`). Automatically resolves container stream aliases (`fleet-runner`, `mosquitto`, `postgres|cloud-sql-proxy`, `influxdb`). |
+| `GET` | `/api/observability/logs/errors` | Authenticated | Traps high-severity error logs across cluster workloads for rapid diagnostics. |
+
+### 6. User Management & Administration (`/api/users`)
+| HTTP Verb | Endpoint | Access Level | Description |
+|---|---|---|---|
+| `GET` | `/api/users` | Admin | Lists all user accounts. |
+| `POST` | `/api/users` | Admin | Directly provisions a new user with assigned role. |
+| `PUT` | `/api/users/:id` | Admin | Updates user information and role assignments. |
+| `DELETE` | `/api/users/:id` | Admin | Deletes user record. |
+| `GET` | `/api/users/pending` | Admin | Retrieves users waiting in the registration approval queue. |
+| `POST` | `/api/users/approve` | Admin | Approves a pending user account. |
+
+### 7. Health & Metrics
+| HTTP Verb | Endpoint | Access Level | Description |
+|---|---|---|---|
+| `GET` | `/health` | Public | Deep health probe verifying active database pool connectivity for Kubernetes liveness/readiness checks. |
+| `GET` | `/metrics` | Public | Standard Prometheus scraping endpoint instrumented via `prom-client` (`http_request_duration_seconds`, process CPU/RAM, event loop lag). |
+
+---
+
+## 🔒 Security & Reliability Engineering
+
+*   **Session Persistence Race Conditions**: Eliminates `connect-pg-simple` login lost-session bugs by executing explicit asynchronous `req.session.save()` before returning response headers.
+*   **Workload Identity & Cloud SQL Proxy**: Seamlessly connects to managed Google Cloud SQL instances either through direct Unix/TCP sockets via a local Cloud SQL Auth Proxy sidecar container or via standard parameterized connection strings.
+*   **Dynamic Namespace Discovery**: Dynamically resolves in-cluster Prometheus and Loki service hostnames based on `K8S_NAMESPACE` / `POD_NAMESPACE` environment variables, avoiding hardcoded URLs across `dev` and `prod`.
+
+---
+
+## 🏃 Local Development
+
+```bash
+cd apps/api
+npm install
+npm run dev     # Hot-reloading development server via nodemon on http://localhost:8000
+```
+
+### Running Unit Tests
+```bash
+npm test        # Runs Jest unit test suites
+```
+
+### Environment Variables Reference
 ```ini
-DATABASE_URL=postgresql://fireuser:local-password@localhost:5432/fire_monitoring
-SESSION_SECRET=a-secure-cookie-signing-key
+PORT=8000
+NODE_ENV=development
+DATABASE_URL=postgresql://postgres:localdevpassword@localhost:5432/fire_monitoring
+SESSION_SECRET=supersecret-session-key
 COOKIE_SECURE=false
 PGSSLMODE=disable
-PORT=8000
+PROMETHEUS_URL=http://localhost:9090
+LOKI_URL=http://localhost:3100
+K8S_NAMESPACE=fire-monitoring-local
 ```
-
-### 3. Launch
-```bash
-# Navigate to the service directory
-cd apps/api
-
-# Install modules
-npm install
-
-# Run in development mode
-npm run dev
-
-# Run in production mode
-npm start
-```
-The server will bind to `http://localhost:8000`. You can check health at `http://localhost:8000/health`.
 
 ---
 
-## 📊 Observability / Prometheus Metrics
-Prometheus scrapes system metrics on the `/metrics` endpoint. The HTTP duration statistics are tracked via custom middleware:
-```javascript
-const client = require('prom-client');
-// Collects Node runtime diagnostics
-client.collectDefaultMetrics();
-```
-To test metric collection:
+## 🐳 Container Build
+
 ```bash
-curl http://localhost:8000/metrics
+# Build multi-stage hardened image
+docker build -t localhost/api:local .
 ```
-Look for metrics:
-*   `http_request_duration_seconds_bucket` (Histogram)
-*   `http_requests_total` (Counter)
-*   `process_cpu_seconds_total` (Node CPU runtime)
+* **Stage 1 (Builder)**: Installs build toolchain (`python3`, `make`, `g++`) to compile native modules (`bcrypt`).
+* **Stage 2 (Runtime)**: Minimal `node:22-alpine` image running under non-root system user `node` (`UID 1000`).

@@ -16,20 +16,34 @@ router.get("/latest", async (req, res) => {
 
   try {
     let query = `
-      SELECT id, h_id, status, lat, lon, raw_payload, received_at
-      FROM final_sensor_latest
+      SELECT l.id, l.h_id, l.status, l.lat, l.lon, l.received_at, e.flame_intensity
+      FROM final_sensor_latest l
+      LEFT JOIN final_sensor_events e ON l.id = e.id
       WHERE 1=1
     `;
     const params = [];
     let idx = 1;
 
-    if (householdId) { query += ` AND h_id = $${idx++}`; params.push(householdId); }
+    const targetHid = householdId || deviceId;
+    if (targetHid) { query += ` AND l.h_id = $${idx++}`; params.push(targetHid); }
 
-    query += ` ORDER BY received_at DESC LIMIT $${idx}`;
+    query += ` ORDER BY l.received_at DESC LIMIT $${idx}`;
     params.push(parseInt(limit, 10) || 100);
 
     const result = await req.pool.query(query, params);
-    res.json({ rows: result.rows });
+    
+    // Parse out telemetry values so the frontend table doesn't render 0.0 for offline nodes
+    const enrichedRows = result.rows.map(row => {
+      const flame = row.flame_intensity != null && row.flame_intensity !== 'NaN' ? parseFloat(row.flame_intensity) : null;
+      return {
+        ...row,
+        temp: null,
+        smoke: null,
+        flame: flame
+      };
+    });
+
+    res.json({ rows: enrichedRows });
   } catch (err) {
     console.error("Error fetching latest final sensor data:", err);
     res.status(500).json({ error: "Error fetching latest final sensor data" });
@@ -43,7 +57,7 @@ router.get("/history", async (req, res) => {
 
   try {
     let query = `
-      SELECT id, h_id, status, lat, lon, raw_payload, received_at
+      SELECT id, h_id, status, lat, lon, received_at
       FROM final_sensor_events
       WHERE 1=1
     `;
